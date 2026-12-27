@@ -8,7 +8,7 @@ const { OAuth2Client } = require("google-auth-library");
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-const CLIENT_ID = "1025485618680-2tthbngduvs4s60vbon7ilqvsrtdfr7n.apps.googleusercontent.com";
+const CLIENT_ID = "365881725022-lds3gp7crrrriac1agamdamkdeee5brt.apps.googleusercontent.com";
 const client = new OAuth2Client(CLIENT_ID);
 
 const allowedOrigins = process.env.ALLOWED_ORIGINS
@@ -25,7 +25,11 @@ app.get("/health", (req, res) => {
     res.json({ status: "ok" });
 });
 
-app.use(express.static(__dirname));
+// Serve only the frontend files (never the server source)
+for (const file of ["index.html", "script.js", "style.css"]) {
+    app.get(`/${file}`, (req, res) => res.sendFile(file, { root: __dirname }));
+}
+app.get("/", (req, res) => res.sendFile("index.html", { root: __dirname }));
 
 /* ================= NODEMAILER SETUP ================= */
 const transporter = nodemailer.createTransport({
@@ -80,12 +84,25 @@ app.post("/google-login", async (req, res) => {
 
         const payload = ticket.getPayload();
         const { name, email, sub: google_id } = payload;
+        if (!payload.email_verified) throw new Error("Email not verified");
 
         let { data: user } = await supabase
             .from("users")
             .select("*")
             .eq("google_id", google_id)
             .maybeSingle();
+
+        // Someone added as a companion already has a row with this email: link it
+        if (!user) {
+            const { data: invited } = await supabase
+                .from("users")
+                .update({ google_id, name })
+                .eq("email", email)
+                .is("google_id", null)
+                .select()
+                .maybeSingle();
+            user = invited;
+        }
 
         if (!user) {
             const { data, error } = await supabase
@@ -192,10 +209,11 @@ app.post("/addRide", async (req, res) => {
             if (!m.name || !m.phone || !m.email) continue;
 
             let { data: existingUser } = await supabase
-                .from("users")
-                .select("*")
-                .or(`phone.eq.${m.phone},email.eq.${m.email}`)
-                .maybeSingle();
+                .from("users").select("*").eq("email", m.email).maybeSingle();
+            if (!existingUser) {
+                ({ data: existingUser } = await supabase
+                    .from("users").select("*").eq("phone", m.phone).maybeSingle());
+            }
 
             if (!existingUser) {
                 const { data } = await supabase
@@ -205,6 +223,7 @@ app.post("/addRide", async (req, res) => {
                     .single();
                 existingUser = data;
             }
+            if (!existingUser) continue;
 
             await supabase.from("team_members")
                 .insert([{ ride_id, name: m.name, phone: m.phone, email: m.email }]);
@@ -354,13 +373,14 @@ app.get("/suggestions/:user_id", async (req, res) => {
                 if (yourRide.start_location !== theirRide.start_location) continue;
                 if (yourRide.destination !== theirRide.destination) continue;
 
-                // Must be same date
-                const yourDate  = new Date(yourRide.ride_datetime);
-                const theirDate = new Date(theirRide.ride_datetime);
-                if (yourDate.toDateString() !== theirDate.toDateString()) continue;
+                // Must be same date (in Indian time, whatever the server's timezone)
+                const toIST = dt => new Date(new Date(dt).getTime() + 5.5 * 60 * 60 * 1000);
+                const yourDate  = toIST(yourRide.ride_datetime);
+                const theirDate = toIST(theirRide.ride_datetime);
+                if (yourDate.toISOString().slice(0, 10) !== theirDate.toISOString().slice(0, 10)) continue;
 
                 // Strictness matching
-                const hourDiff = Math.abs(yourDate.getHours() - theirDate.getHours());
+                const hourDiff = Math.abs(yourDate.getUTCHours() - theirDate.getUTCHours());
                 const yourStrictness  = yourRide.strictness;
                 const theirStrictness = theirRide.strictness;
 
@@ -544,6 +564,9 @@ app.post("/acceptRideRequest", async (req, res) => {
             .single();
 
         if (!request) return res.status(404).json({ message: "Request not found." });
+        if (request.status !== "pending") {
+            return res.status(400).json({ message: "Request already handled." });
+        }
 
         // Get both rides
         const { data: senderRide } = await supabase
@@ -557,6 +580,10 @@ app.post("/acceptRideRequest", async (req, res) => {
             .select("*")
             .eq("id", request.receiver_ride_id)
             .single();
+
+        if (senderRide?.status !== "active" || receiverRide?.status !== "active") {
+            return res.status(400).json({ message: "One of these rides is no longer active." });
+        }
 
         // Check combined members <= 4
         const combined = senderRide.current_members + receiverRide.current_members;

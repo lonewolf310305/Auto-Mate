@@ -196,13 +196,16 @@ async function addRide() {
     if (start === destination)  return showToast("Start and destination cannot be the same.", "warning");
     if (!date)                  return showToast("Please select a date.", "warning");
 
-    const todayStr = new Date().toISOString().split("T")[0];
+    const todayStr = new Date().toLocaleDateString("en-CA"); // local YYYY-MM-DD
     if (date < todayStr) return showToast("Cannot post a ride in the past.", "warning");
 
     if (strictness !== "low" && !time) return showToast("Please select a time.", "warning");
 
-    let hour = strictness === "low" ? "00" : time;
-    const datetime = `${date}T${hour}:00:00`;
+    // "low" means any time that day, so keep the ride active until the day ends
+    const hour = strictness === "low" ? "23" : time;
+    const minute = strictness === "low" ? "59" : "00";
+    // send with timezone information, so the server doesn't read it as UTC
+    const datetime = new Date(`${date}T${hour}:${minute}:00`).toISOString();
 
     if (strictness !== "low" && date === todayStr) {
         const selectedHour = parseInt(hour, 10);
@@ -398,7 +401,7 @@ async function loadSuggestions() {
                                 <i class="fa fa-users me-1"></i>
                                 Combined: <strong>${row.total_members}/4</strong>
                                 &nbsp;|&nbsp;
-                                Matched with: <strong>${row.matched_user_name}</strong>
+                                Matched with: <strong>${escapeHtml(row.matched_user_name)}</strong>
                             </small>
                         </div>
                         <div class="d-flex flex-column align-items-end gap-2">
@@ -468,7 +471,7 @@ async function loadRideRequests() {
                     <div>
                         <h6 class="mb-1">
                             <i class="fa fa-user text-primary me-1"></i>
-                            ${req.sender ? req.sender.name : "Unknown"} wants to share your ride
+                            ${escapeHtml(req.sender ? req.sender.name : "Unknown")} wants to share your ride
                         </h6>
                         <small class="text-muted">
                             <i class="fa fa-clock me-1"></i>${formatTime(req.created_at)}
@@ -546,7 +549,7 @@ async function loadNotifications() {
         <div class="d-flex align-items-start gap-2">
             <i class="fa fa-${n.type === 'ride_request' ? 'paper-plane text-success' : n.type === 'ride_accepted' ? 'check text-primary' : 'times text-danger'} mt-1"></i>
             <div>
-                <div>${n.message}</div>
+                <div>${escapeHtml(n.message)}</div>
                 <small class="text-muted">${formatTime(n.created_at)}</small>
             </div>
         </div>
@@ -615,11 +618,12 @@ async function loadFriends() {
             const li = document.createElement("li");
             li.className = "list-group-item d-flex justify-content-between align-items-center";
             li.innerHTML = `
-                <span><i class="fa fa-user-circle text-primary me-2"></i>${f.name || "Unknown"}</span>
-                <button class="btn btn-primary btn-sm" onclick="openChat(${f.id}, '${(f.name || 'Friend').replace(/'/g, "\\'")}')">
+                <span><i class="fa fa-user-circle text-primary me-2"></i>${escapeHtml(f.name || "Unknown")}</span>
+                <button class="btn btn-primary btn-sm" >
                     <i class="fa fa-comment"></i>
                 </button>
             `;
+            li.querySelector("button").addEventListener("click", () => openChat(f.id, f.name || "Friend"));
             list.appendChild(li);
         });
 
@@ -632,7 +636,7 @@ async function loadFriends() {
 function openChat(id, name) {
     currentChatUser = id;
     currentChatName = name;
-    document.getElementById("chatTitle").innerHTML = `<i class="fa fa-comment me-2"></i>Chat with ${name}`;
+    document.getElementById("chatTitle").innerHTML = `<i class="fa fa-comment me-2"></i>Chat with ${escapeHtml(name)}`;
     loadMessages();
 }
 
